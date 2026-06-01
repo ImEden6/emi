@@ -17,6 +17,15 @@ This repository is a **NeoForge 26.1.2-only** public fork of [EMI](https://githu
 
 Artifacts are written to `build/libs/` (main mod JAR, `-api`, `-sources`).
 
+### Source Patches
+
+> [!IMPORTANT]
+> **Do not delete the `patches/` directory or its contents.**
+> 
+> This project relies on source patches to inject custom hooks directly into the decompiled Minecraft source classes during workspace setup:
+> * **`patches/net/minecraft/client/gui/components/EditBox.java.patch`**: Adds `setFilter` and `getTextShadow` to `EditBox`.
+> * **Why it is required**: This is strictly required for compilation since `src/main/java/dev/emi/emi/screen/widget/config/IntEdit.java` calls `setFilter()`.
+
 ## Run client
 
 ```bash
