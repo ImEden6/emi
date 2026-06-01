@@ -1,0 +1,33 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mixins]]
+config="emi.mixins.json"
+
+[[mixins]]
+config="emi-neoforge.mixins.json"
+
+[[mods]]
+modId = "emi"
+version = "${version}"
+displayName = "EMI"
+authors = "Emi"
+description = '''
+A featureful and accessible item and recipe viewer
+'''
+logoFile = "icon.png"
+
+[[dependencies.emi]]
+modId="neoforge"
+type="REQUIRED"
+versionRange="[26.1,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.emi]]
+modId="jei"
+type="OPTIONAL"
+versionRange="[29.6.0,)"
+ordering="AFTER"
+side="CLIENT"

@@ -1,150 +1,286 @@
-plugins {
-	id "architectury-plugin" version "3.4-SNAPSHOT"
-	id "dev.architectury.loom" version "1.7-SNAPSHOT" apply false
+buildscript {
+	repositories {
+		mavenCentral()
+		gradlePluginPortal()
+	}
+	dependencies {
+		classpath 'com.modrinth.minotaur:Minotaur:2.4.3'
+		classpath 'gradle.plugin.com.matthewprenger:CurseGradle:1.4.0'
+		classpath 'org.ow2.asm:asm:9.7.1'
+	}
 }
 
-architectury {
-	minecraft = rootProject.minecraft_version
+plugins {
+	id 'java-library'
+	id 'maven-publish'
+	id 'net.neoforged.moddev' version '2.0.141'
+	id 'idea'
+}
+
+if (System.getenv('MODRINTH_TOKEN')) {
+	apply plugin: 'com.modrinth.minotaur'
+}
+if (System.getenv('CURSEFORGE_TOKEN')) {
+	apply plugin: 'com.matthewprenger.cursegradle'
 }
 
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassWriter
-import org.objectweb.asm.tree.ClassNode
 
-allprojects {
-	apply plugin: "java"
-	apply plugin: "architectury-plugin"
-	apply plugin: "maven-publish"
+version = project.mod_version + (System.getenv('RELEASE') == null ? '-SNAPSHOT' : '') + "+${project.minecraft_version}"
+group = project.maven_group
+base.archivesName = project.archives_base_name
 
-	architectury {
-		compileOnly()
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+java {
+	withSourcesJar()
+}
+
+sourceSets {
+	main {
+		java {
+			exclude 'dev/emi/emi/mixin/conversion/**'
+		}
 	}
+}
 
-	base.archivesName = rootProject.archives_base_name
-	ext.mavenVersion = "${rootProject.mod_version}"
-	if (System.getenv("RELEASE") == null) {
-		ext.mavenVersion += "-SNAPSHOT"
+configurations {
+	localRuntime
+	runtimeClasspath.extendsFrom localRuntime
+}
+
+repositories {
+	maven {
+		url = 'https://maven.blamejared.com/'
 	}
-	ext.mavenVersion += "+${rootProject.minecraft_version}"
-	version = "${project.ext.mavenVersion}+${project.name}"
-	group = rootProject.maven_group
+}
 
-	repositories {
-		maven {
-			url = "https://maven.blamejared.com/"
+neoForge {
+	version = project.neo_version
+	validateAccessTransformers = true
+
+	runs {
+		client { client() }
+		server {
+			server()
+			programArgument '--nogui'
 		}
 	}
 
-	tasks.withType(JavaCompile).configureEach({
-		options.encoding = "UTF-8"
-		options.release = 21
-	})
-
-	java {
-		withSourcesJar()
+	mods {
+		"${mod_id}" {
+			sourceSet sourceSets.main
+		}
 	}
+}
 
-	def synthMixinDir = layout.buildDirectory.dir("generated-class")
+dependencies {
+	compileOnly("mezz.jei:jei-${minecraft_version}-neoforge-api:${jei_version}")
+	compileOnly("mezz.jei:jei-${minecraft_version}-neoforge:${jei_version}")
+	localRuntime("mezz.jei:jei-${minecraft_version}-neoforge:${jei_version}")
+}
 
-	tasks.register('generateClassLists') {
-		inputs.files(sourceSets.main.output.classesDirs)
-		outputs.dir(synthMixinDir)
+processResources {
+	inputs.property 'version', project.version
+	filesMatching('META-INF/neoforge.mods.toml') {
+		expand 'version': project.version
+	}
+}
 
-		doLast {
-			def outputFile = new File(synthMixinDir.get().asFile, "dev/emi/emi/mixin/GlobalMixin.class")
-			outputFile.parentFile.mkdirs()
-			
-			def classNames = []
-			def classCount = 0
+def synthMixinDir = layout.buildDirectory.dir('generated-class')
 
-			(project(":xplat").sourceSets.main.output.classesDirs + sourceSets.main.output.classesDirs).each { dir ->
-				if (dir.exists()) {
-					dir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
-						def p = file.path.toLowerCase()
-						if (file.name.endsWith('.class') && !p.contains("mixin") && !p.contains('emiconfig$')) {
-							def relativePath = dir.toPath().relativize(file.toPath()).toString()
-							
-							def className = relativePath.replace('.class', '').replace(File.separator, '.')
-							
-							classNames += className
-							classCount++
-						}
+tasks.register('generateClassLists') {
+	dependsOn compileJava
+	inputs.files(sourceSets.main.output.classesDirs)
+	outputs.dir(synthMixinDir)
+
+	doLast {
+		def outputFile = new File(synthMixinDir.get().asFile, 'dev/emi/emi/mixin/GlobalMixin.class')
+		outputFile.parentFile.mkdirs()
+
+		def classNames = []
+		sourceSets.main.output.classesDirs.each { dir ->
+			if (dir.exists()) {
+				dir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
+					def p = file.path.toLowerCase()
+					if (file.name.endsWith('.class') && !p.contains('mixin') && !p.contains('emiconfig$')) {
+						def relativePath = dir.toPath().relativize(file.toPath()).toString()
+						classNames += relativePath.replace('.class', '').replace(File.separator, '.')
 					}
 				}
 			}
+		}
 
-			def parseHex = { hex ->
-				return hex.split().collect { j ->
-					Integer.parseInt(j, 16)
-				}
-			}
-			def u2 = { num ->
-				return [(num >> 8), (num & 0xff)]
-			}
+		def parseHex = { hex ->
+			hex.split().collect { Integer.parseInt(it, 16) }
+		}
+		def u2 = { num ->
+			[(num >> 8), (num & 0xff)]
+		}
 
-			def binary = [0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34];
-			binary += u2(0x0b + classCount)
-			binary += parseHex("""
-				01 00 1d
-					64 65 76 2f 65 6d 69 2f 65 6d 69 2f 6d 69 78 69
-					6e 2f 47 6c 6f 62 61 6c 4d 69 78 69 6e
-				07 00 01
-				01 00 10
-					6a 61 76 61 2f 6c 61 6e 67 2f 4f 62 6a 65 63 74
-				07 00 03
-				01 00 10
-					47 6c 6f 62 61 6c 4d 69 78 69 6e 2e 6a 61 76 61
-				01 00 24
-					4c 6f 72 67 2f 73 70 6f 6e 67 65 70 6f 77 65 72
-					65 64 2f 61 73 6d 2f 6d 69 78 69 6e 2f 50 73 65
-					75 64 6f 3b
-				01 00 23
-					4c 6f 72 67 2f 73 70 6f 6e 67 65 70 6f 77 65 72
-					65 64 2f 61 73 6d 2f 6d 69 78 69 6e 2f 4d 69 78
-					69 6e 3b
-				01 00 07
-					74 61 72 67 65 74 73
-				01 00 0a
-					53 6f 75 72 63 65 46 69 6c 65
-				01 00 1b
-					52 75 6e 74 69 6d 65 49 6e 76 69 73 69 62 6c 65
-					41 6e 6e 6f 74 61 74 69 6f 6e 73
-			""")
-			for (int i = 0; i < classCount; i++) {
-				binary += parseHex("01")
-				binary += u2(classNames[i].length())
-				binary.addAll(classNames[i].getBytes())
-			}
-			binary += parseHex("""
-				06 01 00 02 00 04
-				00 00
-				00 00
-				00 00
-				00 02
-				00 09 00 00 00 02 00 05
-				00 0a 00 00
-			""")
-			binary += u2(9 + (classCount * 3))
-			binary += parseHex("00 02 00 06 00 00 00 07 00 01 00 08 5b")
-			binary += u2(classCount)
-			for (int i = 0; i < classCount; i++) {
-				binary += parseHex("73") + u2(0x0b + i)
-			}
-			
-			ClassReader reader = new ClassReader(binary as byte[]);
-			ClassWriter writer = new ClassWriter(reader, 0);
+		def classCount = classNames.size()
+		def binary = [0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34]
+		binary += u2(0x0b + classCount)
+		binary += parseHex('''
+			01 00 1d
+				64 65 76 2f 65 6d 69 2f 65 6d 69 2f 6d 69 78 69
+				6e 2f 47 6c 6f 62 61 6c 4d 69 78 69 6e
+			07 00 01
+			01 00 10
+				6a 61 76 61 2f 6c 61 6e 67 2f 4f 62 6a 65 63 74
+			07 00 03
+			01 00 10
+				47 6c 6f 62 61 6c 4d 69 78 69 6e 2e 6a 61 76 61
+			01 00 24
+				4c 6f 72 67 2f 73 70 6f 6e 67 65 70 6f 77 65 72
+				65 64 2f 61 73 6d 2f 6d 69 78 69 6e 2f 50 73 65
+				75 64 6f 3b
+			01 00 23
+				4c 6f 72 67 2f 73 70 6f 6e 67 65 70 6f 77 65 72
+				65 64 2f 61 73 6d 2f 6d 69 78 69 6e 2f 4d 69 78
+				69 6e 3b
+			01 00 07
+				74 61 72 67 65 74 73
+			01 00 0a
+				53 6f 75 72 63 65 46 69 6c 65
+			01 00 1b
+				52 75 6e 74 69 6d 65 49 6e 76 69 73 69 62 6c 65
+				41 6e 6e 6f 74 61 74 69 6f 6e 73
+		''')
+		for (int i = 0; i < classCount; i++) {
+			binary += parseHex('01')
+			binary += u2(classNames[i].length())
+			binary.addAll(classNames[i].getBytes())
+		}
+		binary += parseHex('''
+			06 01 00 02 00 04
+			00 00
+			00 00
+			00 00
+			00 02
+			00 09 00 00 00 02 00 05
+			00 0a 00 00
+		''')
+		binary += u2(9 + (classCount * 3))
+		binary += parseHex('00 02 00 06 00 00 00 07 00 01 00 08 5b')
+		binary += u2(classCount)
+		for (int i = 0; i < classCount; i++) {
+			binary += parseHex('73') + u2(0x0b + i)
+		}
 
-			reader.accept(writer, 0)
+		ClassReader reader = new ClassReader(binary as byte[])
+		ClassWriter writer = new ClassWriter(reader, 0)
+		reader.accept(writer, 0)
+		outputFile.bytes = writer.toByteArray()
+	}
+}
 
-			outputFile.bytes = writer.toByteArray()
+tasks.named('jar', Jar).configure {
+	from synthMixinDir
+	dependsOn generateClassLists
+}
+
+sourceSets {
+	main {
+		output.dir(synthMixinDir, builtBy: generateClassLists)
+	}
+}
+
+tasks.named('classes').configure {
+	dependsOn generateClassLists
+}
+
+tasks.named('compileJava').configure {
+	options.compilerArgs += ['-Xmaxerrs', '500']
+	// GlobalMixin is generated after compile, included in jar only
+}
+
+def filteredSourcesJar = tasks.register('filteredSourcesJar', Jar) {
+	archiveClassifier = 'filtered-sources'
+	dependsOn sourcesJar
+	from zipTree(tasks.named('sourcesJar', Jar).flatMap { it.archiveFile })
+}
+
+def apiJar = tasks.register('apiJar', Jar) {
+	archiveClassifier = 'api'
+	dependsOn jar
+	from zipTree(tasks.named('jar', Jar).flatMap { it.archiveFile })
+	include 'emi.mixins.json'
+	include 'emi-neoforge.mixins.json'
+	include 'META-INF/accesstransformer.cfg'
+	include 'dev/emi/emi/api/**'
+	exclude 'dev/emi/emi/api/EmiRecipeHandler**'
+	exclude 'dev/emi/emi/api/stack/FluidEmiStack**'
+	exclude 'dev/emi/emi/api/stack/ItemEmiStack**'
+	exclude 'dev/emi/emi/api/stack/EmptyEmiStack**'
+	exclude 'dev/emi/emi/api/stack/TagEmiIngredient**'
+	exclude 'dev/emi/emi/api/stack/ListEmiIngredient**'
+}
+
+tasks.named('build').configure {
+	dependsOn filteredSourcesJar, apiJar
+}
+
+publishing {
+	publications {
+		register('maven', MavenPublication) {
+			artifactId = project.archives_base_name
+			from components.java
+			artifact filteredSourcesJar
+			artifact apiJar
 		}
 	}
-
-	if (!project.name.contains("xplat")) {
-		sourceSets {
-			main {
-				output.dir(synthMixinDir, builtBy: generateClassLists)
+	if (project.hasProperty('mavenUrl')) {
+		repositories {
+			maven {
+				url project.mavenUrl
+				credentials {
+					username project.mavenUsername
+					password project.mavenPassword
+				}
 			}
+		}
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.encoding = 'UTF-8'
+}
+
+if (System.getenv('MODRINTH_TOKEN')) {
+	modrinth {
+		token = System.getenv('MODRINTH_TOKEN')
+		projectId = 'emi'
+		versionNumber = project.version
+		versionName = project.version
+		versionType = 'release'
+		uploadFile = jar
+		gameVersions = [project.minecraft_version]
+		loaders = ['neoforge']
+		detectLoaders = false
+		changelog = file('CHANGELOG.md').text
+	}
+}
+
+if (System.getenv('CURSEFORGE_TOKEN')) {
+	curseforge {
+		apiKey = System.getenv('CURSEFORGE_TOKEN')
+		project {
+			id = '580555'
+			releaseType = 'release'
+			changelogType = 'markdown'
+			changelog = file('CHANGELOG.md')
+			addGameVersion project.minecraft_version
+			addGameVersion 'NeoForge'
+			mainArtifact(jar) {
+				displayName = 'emi-' + project.version
+			}
+		}
+		options {
+			javaIntegration = false
+			forgeGradleIntegration = false
+			javaVersionAutoDetect = false
 		}
 	}
 }

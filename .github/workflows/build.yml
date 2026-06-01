@@ -5,41 +5,32 @@ jobs:
   build:
     strategy:
       matrix:
-        java: [ 21 ]
+        java: [ 25 ]
     runs-on: ubuntu-latest
     steps:
 
       - name: Checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
 
-      - name: setup JDK${{ matrix.java }}
-        uses: actions/setup-java@v1
+      - name: Setup JDK ${{ matrix.java }}
+        uses: actions/setup-java@v4
         with:
           java-version: ${{ matrix.java }}
+          distribution: temurin
 
       - uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
-            ~/.gradle/loom-cache
             ~/.gradle/wrapper
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/gradle-wrapper.properties') }}
           restore-keys: ${{ runner.os }}-gradle
 
-      - name: Build Fabric
-        run: ./gradlew :fabric:build
-
-      - name: Build NeoForge
-        run: ./gradlew :neoforge:build
-
-#      - name: Build Forge
-#        run: ./gradlew :forge:build
+      - name: Build
+        run: ./gradlew build
 
       - name: Upload Artifacts
-        uses: actions/upload-artifact@v4.4.0
+        uses: actions/upload-artifact@v4
         with:
-          name: Artifacts
-          path: |
-            fabric/build/libs/
-            neoforge/build/libs/
-#           forge/build/libs/
+          name: emi
+          path: build/libs/*.jar
